@@ -1,0 +1,442 @@
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Mountain Runner</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #0b1220; color: #fff; display:flex; justify-content:center; }
+    .wrap { width: min(900px, 95vw); padding: 16px; }
+    h1 { margin: 8px 0 4px; }
+    .sub { margin: 0 0 12px; opacity: .85; }
+    canvas { width: 100%; background: linear-gradient(#1a2a4a, #0b1220); border: 2px solid rgba(255,255,255,.15); border-radius: 12px; display:block; }
+    .row { display:flex; gap: 12px; flex-wrap: wrap; align-items:center; margin-top: 12px; }
+    .card { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: 10px 12px; }
+    .btn { background:#2c7be5; color:#fff; border:none; border-radius:10px; padding:10px 14px; cursor:pointer; font-weight:600; }
+    .btn:hover { filter: brightness(1.05); }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; padding: 2px 6px; border-radius: 8px; background: rgba(255,255,255,.12); }
+    .muted { opacity: .8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🏔️ Mountain Runner</h1>
+    <p class="sub">Jump over rocks, grab stars, and survive the storm. Unique feature: <b>Storm Mode</b> toggles low-visibility + wind gusts!</p>
+
+    <canvas id="game" width="900" height="420"></canvas>
+
+    <div class="row">
+      <div class="card">
+        <div><b>How to Play</b></div>
+        <div class="muted">
+          Jump: <span class="kbd">Space</span> / <span class="kbd">↑</span> • Dash: <span class="kbd">Shift</span> • Storm: <span class="kbd">S</span> • Restart: <span class="kbd">R</span>
+        </div>
+      </div>
+      <div class="card">
+        <div>Score: <b id="score">0</b> • Best: <b id="best">0</b></div>
+        <div>Stars: <b id="stars">0</b> • Storm: <b id="storm">OFF</b></div>
+      </div>
+      <button class="btn" id="startBtn">Start / Pause</button>
+    </div>
+  </div>
+
+  <script>
+    // Mountain Runner (single-file HTML game)
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const scoreEl = document.getElementById("score");
+    const bestEl  = document.getElementById("best");
+    const starsEl = document.getElementById("stars");
+    const stormEl = document.getElementById("storm");
+    const startBtn = document.getElementById("startBtn");
+
+    const W = canvas.width, H = canvas.height;
+    const groundY = H - 70;
+
+    let running = false;
+    let gameOver = false;
+
+    let best = Number(localStorage.getItem("mr_best") || 0);
+    bestEl.textContent = best;
+
+    const rand = (a,b)=>Math.random()*(b-a)+a;
+
+    // Player
+    const player = {
+      x: 120, y: groundY-40, w: 34, h: 40,
+      vy: 0,
+      onGround: true,
+      dashCooldown: 0,
+      dashTime: 0
+    };
+
+    // World
+    let t = 0;
+    let speed = 6;
+    let score = 0;
+    let stars = 0;
+    let storm = false;
+
+    // Obstacles & collectibles
+    let rocks = [];
+    let pickups = [];
+
+    function reset() {
+      t = 0;
+      speed = 6;
+      score = 0;
+      stars = 0;
+      storm = false;
+      stormEl.textContent = "OFF";
+      player.y = groundY - player.h;
+      player.vy = 0;
+      player.onGround = true;
+      player.dashCooldown = 0;
+      player.dashTime = 0;
+      rocks = [];
+      pickups = [];
+      gameOver = false;
+      scoreEl.textContent = "0";
+      starsEl.textContent = "0";
+    }
+
+    // Unique feature: "Storm Mode" (low visibility + wind gusts)
+    let wind = 0;
+    let windTimer = 0;
+
+    function toggleStorm() {
+      storm = !storm;
+      stormEl.textContent = storm ? "ON" : "OFF";
+      if (!storm) { wind = 0; windTimer = 0; }
+    }
+
+    // Spawning
+    let rockTimer = 0;
+    let starTimer = 0;
+
+    function spawnRock() {
+      const size = rand(26, 50);
+      rocks.push({
+        x: W + 40,
+        y: groundY - size,
+        w: size,
+        h: size,
+        spike: Math.random() < 0.35 // some spiky rocks
+      });
+    }
+
+    function spawnStar() {
+      pickups.push({
+        x: W + 40,
+        y: rand(groundY - 180, groundY - 90),
+        r: 10,
+        taken: false
+      });
+    }
+
+    // Input
+    const keys = new Set();
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowUp","Space","ShiftLeft","ShiftRight","KeyS","KeyR"].includes(e.code)) e.preventDefault();
+      keys.add(e.code);
+
+      if (e.code === "KeyR") {
+        reset();
+        running = true;
+      }
+      if (e.code === "KeyS") toggleStorm();
+      if ((e.code === "Space" || e.code === "ArrowUp") && !gameOver) jump();
+      if ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !gameOver) dash();
+    });
+
+    window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+    startBtn.addEventListener("click", () => {
+      if (gameOver) reset();
+      running = !running;
+      if (running) requestAnimationFrame(loop);
+    });
+
+    function jump() {
+      if (player.onGround) {
+        player.vy = -13.5;
+        player.onGround = false;
+      }
+    }
+
+    function dash() {
+      if (player.dashCooldown <= 0 && player.dashTime <= 0) {
+        player.dashTime = 10;       // frames
+        player.dashCooldown = 80;   // frames
+      }
+    }
+
+    function rectsOverlap(a, b) {
+      return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function circleRectOverlap(cx, cy, r, rect) {
+      const closestX = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
+      const closestY = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
+      const dx = cx - closestX;
+      const dy = cy - closestY;
+      return (dx*dx + dy*dy) <= r*r;
+    }
+
+    // Drawing helpers
+    function drawMountains(offset) {
+      ctx.save();
+      ctx.translate(-offset, 0);
+
+      // back ridge
+      ctx.fillStyle = "rgba(255,255,255,0.10)";
+      ctx.beginPath();
+      ctx.moveTo(0, groundY);
+      for (let x=0; x<=W*2; x+=140) {
+        const peakY = rand(90, 150);
+        ctx.lineTo(x+70, peakY);
+        ctx.lineTo(x+140, groundY);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // front ridge
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.beginPath();
+      ctx.moveTo(0, groundY+10);
+      for (let x=0; x<=W*2; x+=170) {
+        const peakY = rand(130, 210);
+        ctx.lineTo(x+85, peakY);
+        ctx.lineTo(x+170, groundY+10);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawGround() {
+      ctx.fillStyle = "rgba(255,255,255,0.12)";
+      ctx.fillRect(0, groundY, W, H-groundY);
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.fillRect(0, groundY, W, 3);
+    }
+
+    function drawPlayer() {
+      // body
+      ctx.fillStyle = player.dashTime > 0 ? "rgba(44,123,229,0.95)" : "rgba(255,255,255,0.90)";
+      ctx.fillRect(player.x, player.y, player.w, player.h);
+      // visor
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.fillRect(player.x + 6, player.y + 10, player.w - 12, 10);
+    }
+
+    function drawRock(r) {
+      ctx.fillStyle = r.spike ? "rgba(255,120,120,0.95)" : "rgba(255,255,255,0.85)";
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      if (r.spike) {
+        ctx.strokeStyle = "rgba(0,0,0,0.25)";
+        ctx.beginPath();
+        ctx.moveTo(r.x, r.y + r.h);
+        ctx.lineTo(r.x + r.w*0.5, r.y);
+        ctx.lineTo(r.x + r.w, r.y + r.h);
+        ctx.stroke();
+      }
+    }
+
+    function drawStar(s) {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.fillStyle = "rgba(255, 220, 120, 0.95)";
+      ctx.beginPath();
+      for (let i=0; i<5; i++) {
+        const a = (Math.PI*2/5)*i - Math.PI/2;
+        const x = Math.cos(a)*s.r;
+        const y = Math.sin(a)*s.r;
+        ctx.lineTo(x, y);
+        const a2 = a + Math.PI/5;
+        ctx.lineTo(Math.cos(a2)*s.r*0.5, Math.sin(a2)*s.r*0.5);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawStormOverlay() {
+      if (!storm) return;
+      // low visibility fog
+      ctx.fillStyle = "rgba(15, 20, 35, 0.35)";
+      ctx.fillRect(0, 0, W, H);
+
+      // wind streaks
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      for (let i=0; i<18; i++) {
+        const y = (i*23 + (t*3)%23);
+        ctx.beginPath();
+        ctx.moveTo((t*20 + i*50) % W, y);
+        ctx.lineTo(((t*20 + i*50) % W) + 50, y - 6);
+        ctx.stroke();
+      }
+    }
+
+    function endGame() {
+      gameOver = true;
+      running = false;
+      if (score > best) {
+        best = score;
+        localStorage.setItem("mr_best", best);
+        bestEl.textContent = best;
+      }
+    }
+
+    function loop() {
+      if (!running) return;
+
+      // Update
+      t += 1;
+
+      // Difficulty ramp
+      speed = 6 + Math.min(6, score / 400);
+
+      // Storm wind
+      if (storm) {
+        windTimer -= 1;
+        if (windTimer <= 0) {
+          wind = rand(-0.8, 1.1); // gusts
+          windTimer = Math.floor(rand(35, 80));
+        }
+      }
+
+      // cooldowns
+      if (player.dashCooldown > 0) player.dashCooldown -= 1;
+      if (player.dashTime > 0) player.dashTime -= 1;
+
+      // Gravity
+      player.vy += 0.7;
+      player.y += player.vy;
+
+      // Apply wind in storm mode (slightly affects jump arc)
+      if (storm && !player.onGround) player.x += wind;
+
+      // Dash gives temporary speed burst and slight invulnerability window
+      const dashBoost = (player.dashTime > 0) ? 4 : 0;
+
+      // Clamp player x a bit (don’t let wind shove too far)
+      player.x = Math.max(60, Math.min(200, player.x));
+
+      // Ground collision
+      if (player.y >= groundY - player.h) {
+        player.y = groundY - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      }
+
+      // Spawn rocks
+      rockTimer -= 1;
+      if (rockTimer <= 0) {
+        spawnRock();
+        rockTimer = Math.floor(rand(50, 95) - Math.min(25, score/80));
+      }
+
+      // Spawn stars
+      starTimer -= 1;
+      if (starTimer <= 0) {
+        spawnStar();
+        starTimer = Math.floor(rand(70, 120));
+      }
+
+      // Move & prune objects
+      for (const r of rocks) r.x -= (speed + dashBoost);
+      for (const s of pickups) s.x -= (speed + dashBoost);
+
+      rocks = rocks.filter(r => r.x + r.w > -50);
+      pickups = pickups.filter(s => s.x + s.r > -50 && !s.taken);
+
+      // Collisions
+      const playerRect = { x: player.x, y: player.y, w: player.w, h: player.h };
+
+      // Rock collision (dash grants a tiny "grace" window)
+      if (player.dashTime <= 0) {
+        for (const r of rocks) {
+          if (rectsOverlap(playerRect, r)) {
+            endGame();
+            break;
+          }
+        }
+      }
+
+      // Star pickup
+      for (const s of pickups) {
+        if (!s.taken && circleRectOverlap(s.x, s.y, s.r, playerRect)) {
+          s.taken = true;
+          stars += 1;
+          // reward: slight score bump + brief speed control
+          score += 25;
+        }
+      }
+
+      // Score
+      if (!gameOver) score += 1;
+      scoreEl.textContent = score;
+      starsEl.textContent = stars;
+
+      // Draw
+      ctx.clearRect(0,0,W,H);
+
+      // Parallax mountains
+      drawMountains((t * (speed/3)) % W);
+
+      drawGround();
+
+      // Objects
+      for (const s of pickups) drawStar(s);
+      for (const r of rocks) drawRock(r);
+
+      drawPlayer();
+
+      drawStormOverlay();
+
+      // UI messages
+      if (gameOver) {
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 42px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("Game Over", W/2, H/2 - 10);
+
+        ctx.font = "18px Arial";
+        ctx.fillText("Press R to restart or click Start", W/2, H/2 + 24);
+      } else if (!running) {
+        ctx.fillStyle = "rgba(0,0,0,0.35)";
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 34px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("Click Start to Play", W/2, H/2 - 10);
+        ctx.font = "16px Arial";
+        ctx.fillText("Space/↑ jump • Shift dash • S storm • R restart", W/2, H/2 + 20);
+      }
+
+      // Next frame
+      if (running) requestAnimationFrame(loop);
+    }
+
+    // Initialize
+    reset();
+    // Auto-draw initial screen
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 34px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("Click Start to Play", W/2, H/2 - 10);
+    ctx.font = "16px Arial";
+    ctx.fillText("Space/↑ jump • Shift dash • S storm • R restart", W/2, H/2 + 20);
+  </script>
+</body>
+</html>
+```
